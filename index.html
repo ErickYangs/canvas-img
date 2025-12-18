@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>粒子爱心 - 手势控制交互</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe 库 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: sans-serif; }
+        canvas { display: block; }
+        #ui-overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            pointer-events: none;
+        }
+        .status-card {
+            background: rgba(0, 0, 0, 0.6);
+            backdrop-filter: blur(10px);
+            padding: 15px;
+            border-radius: 12px;
+            border: 1px solid rgba(255, 105, 180, 0.3);
+        }
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 200px;
+            height: 150px;
+            border-radius: 10px;
+            overflow: hidden;
+            border: 2px solid #ff69b4;
+            transform: scaleX(-1); /* 镜像画面 */
+        }
+        video { width: 100%; height: 100%; object-fit: cover; }
+        .hint { color: #ff69b4; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <div id="ui-overlay">
+        <div class="status-card">
+            <h1 class="text-xl mb-2 font-bold">粒子爱心交互系统</h1>
+            <p class="text-sm opacity-80">手势指南：</p>
+            <ul class="text-xs space-y-1 mt-2">
+                <li>• <span class="hint">移动食指</span>：旋转视角</li>
+                <li>• <span class="hint">握拳并远离</span>：加速拉远</li>
+                <li>• <span class="hint">张开手掌并靠近</span>：快速拉近</li>
+            </ul>
+            <div id="gesture-indicator" class="mt-3 text-sm text-pink-400">正在启动摄像头...</div>
+        </div>
+    </div>
+
+    <div id="video-container">
+        <video id="input-video"></video>
+    </div>
+
+    <script>
+        // --- 初始化变量 ---
+        const videoElement = document.getElementById('input-video');
+        const gestureIndicator = document.getElementById('gesture-indicator');
+        let scene, camera, renderer, heartGroup, rings = [];
+        let targetRotation = { x: 0, y: 0 };
+        let currentRotation = { x: 0, y: 0 };
+        let targetDistance = 20;
+        let currentDistance = 40;
+        const minDistance = 8;
+        const maxDistance = 80;
+
+        // --- Three.js 场景构建 ---
+        function initScene() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            heartGroup = new THREE.Group();
+            scene.add(heartGroup);
+
+            // 1. 创建爱心粒子 (粉色)
+            createHeart(heartGroup);
+
+            // 2. 创建星环粒子 (白色)
+            createRing(10, 11, 2500, 0.06);  // 内环
+            createRing(13, 16, 2000, -0.03); // 外环
+
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+        function createHeart(group) {
+            // 使用爱心方程公式生成点
+            // x = 16sin^3(t)
+            // y = 13cos(t) - 5cos(2t) - 2cos(3t) - cos(4t)
+            const heartCount = 15000;
+            const heartGeometry = new THREE.BufferGeometry();
+            const positions = new Float32Array(heartCount * 3);
+            const scales = new Float32Array(heartCount);
+
+            for (let i = 0; i < heartCount; i++) {
+                const t = Math.random() * Math.PI * 2;
+                
+                // 基础爱心形状 (XY平面)
+                const x = 16 * Math.pow(Math.sin(t), 3);
+                const y = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+                
+                // 引入 Z 轴深度并给随机偏移，使其有 3D 体积感
+                const zShift = (Math.random() - 0.5) * 10 * Math.pow(Math.random(), 2);
+                const spread = 0.1 + Math.random() * 0.2; // 扩散系数
+
+                // 缩放尺寸到 Three.js 坐标系
+                const scaleFactor = 0.25;
+                positions[i * 3] = x * scaleFactor * (1 + spread * (Math.random() - 0.5));
+                positions[i * 3 + 1] = y * scaleFactor * (1 + spread * (Math.random() - 0.5));
+                positions[i * 3 + 2] = zShift;
+                
+                scales[i] = Math.random();
+            }
+
+            heartGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            heartGeometry.setAttribute('scale', new THREE.BufferAttribute(scales, 1));
+
+            const heartMaterial = new THREE.PointsMaterial({
+                color: 0xff69b4, // Hot Pink
+                size: 0.1,
+                transparent: true,
+                opacity: 0.8,
+                blending: THREE.AdditiveBlending,
+                sizeAttenuation: true
+            });
+
+            const heartParticles = new THREE.Points(heartGeometry, heartMaterial);
+            group.add(heartParticles);
+        }
+
+        function createRing(innerRadius, outerRadius, count, speed) {
+            const ringGeometry = new THREE.BufferGeometry();
+            const ringPos = new Float32Array(count * 3);
+            for (let i = 0; i < count; i++) {
+                const r = innerRadius + Math.random() * (outerRadius - innerRadius);
+                const theta = Math.random() * Math.PI * 2;
+                ringPos[i * 3] = r * Math.cos(theta);
+                ringPos[i * 3 + 1] = (Math.random() - 0.5) * 0.5;
+                ringPos[i * 3 + 2] = r * Math.sin(theta);
+            }
+            ringGeometry.setAttribute('position', new THREE.BufferAttribute(ringPos, 3));
+            const ringMaterial = new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: 0.03,
+                transparent: true,
+                opacity: 0.4,
+                blending: THREE.AdditiveBlending
+            });
+            const ring = new THREE.Points(ringGeometry, ringMaterial);
+            ring.userData = { speed: speed };
+            scene.add(ring);
+            rings.push(ring);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- MediaPipe 手势逻辑 ---
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                
+                // 1. 旋转控制 (食指 8 号点)
+                const indexTip = landmarks[8];
+                targetRotation.y = (indexTip.x - 0.5) * Math.PI * 2;
+                targetRotation.x = (indexTip.y - 0.5) * Math.PI;
+
+                // 2. 状态识别
+                const wrist = landmarks[0];
+                const fingerIndices = [8, 12, 16, 20];
+                let avgDist = 0;
+                fingerIndices.forEach(idx => {
+                    const dx = landmarks[idx].x - wrist.x;
+                    const dy = landmarks[idx].y - wrist.y;
+                    avgDist += Math.sqrt(dx*dx + dy*dy);
+                });
+                avgDist /= 4;
+
+                const isFist = avgDist < 0.16;
+                const isOpen = avgDist > 0.38;
+
+                if (isFist) {
+                    gestureIndicator.innerText = "握拳：加速远离爱心...";
+                    targetDistance += 0.8;
+                } else if (isOpen) {
+                    gestureIndicator.innerText = "张开：快速靠近爱心...";
+                    targetDistance -= 1.2;
+                } else {
+                    gestureIndicator.innerText = "爱心感应中...";
+                }
+
+                targetDistance = THREE.MathUtils.clamp(targetDistance, minDistance, maxDistance);
+            } else {
+                gestureIndicator.innerText = "请展示您的手势";
+            }
+        }
+
+        hands.onResults(onResults);
+
+        const cameraStream = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        cameraStream.start();
+
+        // --- 动画循环 ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 平滑变换
+            currentRotation.x += (targetRotation.x - currentRotation.x) * 0.05;
+            currentRotation.y += (targetRotation.y - currentRotation.y) * 0.05;
+            currentDistance += (targetDistance - currentDistance) * 0.08;
+
+            // 更新相机
+            camera.position.x = currentDistance * Math.sin(currentRotation.y) * Math.cos(currentRotation.x);
+            camera.position.y = currentDistance * Math.sin(currentRotation.x);
+            camera.position.z = currentDistance * Math.cos(currentRotation.y) * Math.cos(currentRotation.x);
+            camera.lookAt(0, 0, 0);
+
+            // 爱心跳动动画
+            const time = Date.now() * 0.002;
+            const beat = 1 + Math.sin(time * 2) * 0.05; // 模拟心跳
+            heartGroup.scale.set(beat, beat, beat);
+            
+            // 爱心微弱自转
+            heartGroup.rotation.y += 0.005;
+
+            // 星环动态
+            rings.forEach(ring => {
+                ring.rotation.y += ring.userData.speed * 0.1;
+                ring.rotation.z = Math.sin(time * 0.2) * 0.1;
+            });
+
+            renderer.render(scene, camera);
+        }
+
+        initScene();
+        animate();
+    </script>
+</body>
+</html>
